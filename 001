@@ -1,0 +1,260 @@
+<!--
+Files included in this single document:
+1) index.html       (main app, single-file UI)
+2) sw.js            (service worker for offline installability)
+3) manifest.json    (PWA manifest)
+
+INSTRUCTIONS: Save these as three separate files in the same folder on your device or a simple static host.
+- index.html
+- sw.js
+- manifest.json
+
+Then open index.html in Chrome (or Edge) on Android or desktop. To install on Android: open the page, allow permissions, and choose "Add to Home screen." The app stores data in localStorage and will remember it offline.
+-->
+
+<!-- ===== index.html ===== -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Cash Book 002 -1</title>
+  <link rel="manifest" href="./manifest.json">
+  <meta name="theme-color" content="#0b5cff">
+  <style>
+    :root{--bg:#f6f8fa;--card:#ffffff;--muted:#6b7280;--accent:#0b5cff;--green:#059669;--red:#e11d48}
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,'Helvetica Neue',Arial;background:var(--bg);color:#0f172a}
+    .wrap{max-width:980px;margin:18px auto;padding:18px}
+    header{display:flex;align-items:center;justify-content:space-between}
+    h1{font-size:18px;margin:0}
+    .card{background:var(--card);border-radius:12px;padding:14px;box-shadow:0 6px 18px rgba(12,20,40,0.06);margin-top:12px}
+    .muted{color:var(--muted);font-size:13px}
+    .balance{font-size:28px;margin:6px 0}
+    .positive{color:var(--green)}.negative{color:var(--red)}
+    .row{display:flex;gap:12px;align-items:center}
+    .col{flex:1}
+    button{padding:10px 14px;border-radius:10px;border:0;background:var(--accent);color:white;cursor:pointer}
+    .btn-ghost{background:transparent;border:1px solid rgba(11,92,255,0.12);color:var(--accent)}
+    .btn-green{background:var(--green)}.btn-red{background:var(--red)}
+    input,select{padding:10px;border-radius:8px;border:1px solid #e6e9ef;width:100%;box-sizing:border-box}
+    table{width:100%;border-collapse:collapse;margin-top:12px}
+    th,td{padding:8px;border-bottom:1px solid #eef2f7;text-align:left;font-size:13px}
+    .right{text-align:right}
+    footer{margin-top:12px;color:var(--muted);font-size:13px}
+    .top-actions{display:flex;gap:8px;align-items:center}
+    @media(max-width:720px){.row{flex-direction:column}.top-actions{flex-direction:column;align-items:stretch}}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>Cash Book 002 -1</h1>
+        <div class="muted">Simple & modern — remembers data offline</div>
+      </div>
+      <div class="top-actions">
+        <button id="installBtn" class="btn-ghost" style="display:none">Install App</button>
+        <button id="exportJson" class="btn-ghost">Export JSON</button>
+        <button id="clearAll" class="btn-ghost">Clear</button>
+      </div>
+    </header>
+
+    <div class="card">
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <div>
+          <div class="muted">Current Balance</div>
+          <div id="balanceVal" class="balance">₹0.00</div>
+          <div id="summaryLine" class="muted"></div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px;align-items:flex-end">
+          <div style="display:flex;gap:8px">
+            <button id="cashIn" class="btn-green">Cash In</button>
+            <button id="cashOut" class="btn-red">Cash Out</button>
+          </div>
+          <div class="muted small">Quick add: Tap a button then enter amount & category</div>
+        </div>
+      </div>
+    </div>
+
+    <div id="entryCard" class="card" style="display:none">
+      <div class="row">
+        <div class="col">
+          <label class="muted">Amount</label>
+          <input id="amount" type="number" step="0.01" placeholder="0.00" />
+        </div>
+        <div class="col">
+          <label class="muted">Category</label>
+          <input id="category" placeholder="e.g., Groceries, Salary" />
+        </div>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <div class="col">
+          <label class="muted">Description</label>
+          <input id="description" placeholder="Optional note" />
+        </div>
+        <div style="width:160px">
+          <label class="muted">Date</label>
+          <input id="txDate" type="date" />
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;margin-top:10px;justify-content:flex-end">
+        <button id="saveBtn">Save</button>
+        <button id="cancelBtn" class="btn-ghost">Cancel</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <div style="display:flex;gap:8px;align-items:center">
+          <label class="muted">Filter</label>
+          <select id="filterType"><option value="all">All</option><option value="income">Income</option><option value="expense">Expense</option></select>
+          <input id="filterCategory" placeholder="Category" />
+          <input id="filterFrom" type="date" />
+          <input id="filterTo" type="date" />
+          <button id="applyFilter" class="btn-ghost">Apply</button>
+          <button id="resetFilter" class="btn-ghost">Reset</button>
+        </div>
+      </div>
+      <table id="txTable">
+        <thead><tr><th>Date</th><th>Type</th><th>Category</th><th>Description</th><th class="right">Amount</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+
+    <footer>Tip: Export JSON to backup. App stores data locally on this device.</footer>
+  </div>
+
+<script>
+// Basic PWA install prompt handling
+let deferredPrompt;
+const installBtn = document.getElementById('installBtn');
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredPrompt = e;
+  installBtn.style.display = 'inline-block';
+});
+installBtn.addEventListener('click', async () => {
+  if(!deferredPrompt) return;
+  deferredPrompt.prompt();
+  const {outcome} = await deferredPrompt.userChoice;
+  deferredPrompt = null;
+  installBtn.style.display = 'none';
+});
+
+// App storage key
+const STORAGE_KEY = 'cashbook_002_1_state_v1';
+function loadState(){ try { return JSON.parse(localStorage.getItem(STORAGE_KEY)) || {transactions:[]}; } catch(e){return {transactions:[]};}}
+function saveState(s){ localStorage.setItem(STORAGE_KEY, JSON.stringify(s)); }
+let state = loadState();
+let currentMode = null; // 'income' or 'expense'
+let editingId = null;
+
+// Helpers
+const $ = id => document.getElementById(id);
+const fmt = n => { const sign = n < 0 ? '-' : ''; const v = Math.abs(Number(n)||0).toFixed(2); return sign + '₹' + v; };
+const uid = ()=> 'tx_'+Date.now()+'_'+Math.floor(Math.random()*9999);
+
+function renderAll(){
+  const balance = state.transactions.reduce((s,t)=>s + Number(t.amount||0),0);
+  $('balanceVal').textContent = fmt(balance);
+  $('balanceVal').className = 'balance ' + (balance>=0? 'positive':'negative');
+  const totalIncome = state.transactions.filter(t=>t.amount>0).reduce((s,t)=>s+t.amount,0);
+  const totalExpense = state.transactions.filter(t=>t.amount<0).reduce((s,t)=>s+t.amount,0);
+  $('summaryLine').textContent = `Income: ${fmt(totalIncome)} • Expense: ${fmt(Math.abs(totalExpense))} • ${state.transactions.length} txs`;
+
+  const filters = getFilters();
+  const shown = applyFilters(state.transactions,filters);
+  const tbody = document.querySelector('#txTable tbody'); tbody.innerHTML = '';
+  shown.forEach(tx=>{
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${tx.date}</td><td>${tx.type}</td><td>${escapeHtml(tx.category)}</td><td>${escapeHtml(tx.description||'')}</td><td class="right ${tx.amount>=0?'positive':'negative'}">${fmt(tx.amount)}</td><td class="right small"><button class="btn-ghost" onclick="editTx('${tx.id}')">Edit</button> <button class="btn-ghost" onclick="deleteTx('${tx.id}')">Delete</button></td>`;
+    tbody.appendChild(tr);
+  });
+  saveState(state);
+}
+
+function escapeHtml(s){ return (s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+function openEntry(mode, editId=null){ editingId = editId; currentMode = mode; $('entryCard').style.display = ''; if(editId){ const tx = state.transactions.find(t=>t.id===editId); if(tx){ $('amount').value = Math.abs(tx.amount); $('category').value = tx.category; $('description').value = tx.description; $('txDate').value = tx.date; } } else { $('amount').value=''; $('category').value=''; $('description').value=''; $('txDate').value = new Date().toISOString().slice(0,10); } window.scrollTo({top:0,behavior:'smooth'}); }
+function closeEntry(){ editingId=null; currentMode=null; $('entryCard').style.display='none'; }
+
+function saveTx(){ const amount = parseFloat($('amount').value||0); if(!amount || amount<=0){ alert('Enter valid amount'); return; } const category = $('category').value.trim(); const description = $('description').value.trim(); const date = $('txDate').value || new Date().toISOString().slice(0,10); const amt = (currentMode==='income')? Math.abs(amount) : -Math.abs(amount);
+  if(editingId){ const idx = state.transactions.findIndex(t=>t.id===editingId); if(idx>=0){ state.transactions[idx] = {...state.transactions[idx], amount:amt, category, description, date, type: (amt>=0?'income':'expense')}; }
+  } else { state.transactions.unshift({id:uid(), date, type: (amt>=0?'income':'expense'), amount:amt, category, description}); }
+  renderAll(); closeEntry(); }
+
+function deleteTx(id){ if(!confirm('Delete this transaction?')) return; state.transactions = state.transactions.filter(t=>t.id!==id); renderAll(); }
+function editTx(id){ openEntry(null, id); }
+
+// Filters
+function getFilters(){ return {type: $('filterType').value, cat: $('filterCategory').value.trim().toLowerCase(), from: $('filterFrom').value, to: $('filterTo').value}; }
+function applyFilters(list,f){ return list.filter(t=>{ if(f.type && f.type!=='all' && t.type!==f.type) return false; if(f.from && t.date < f.from) return false; if(f.to && t.date > f.to) return false; if(f.cat && !t.category.toLowerCase().includes(f.cat)) return false; return true; }); }
+
+// Export / clear
+function exportJson(){ const blob = JSON.stringify(state, null, 2); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([blob],{type:'application/json'})); a.download = `cashbook_backup_${new Date().toISOString().slice(0,10)}.json`; document.body.appendChild(a); a.click(); a.remove(); }
+function clearAll(){ if(!confirm('Clear all data on this device?')) return; state = {transactions:[]}; saveState(state); renderAll(); }
+
+// Event binding
+window.addEventListener('load', ()=>{
+  renderAll();
+  $('cashIn').addEventListener('click', ()=> openEntry('income'));
+  $('cashOut').addEventListener('click', ()=> openEntry('expense'));
+  $('cancelBtn').addEventListener('click', closeEntry);
+  $('saveBtn').addEventListener('click', saveTx);
+  $('exportJson').addEventListener('click', exportJson);
+  $('clearAll').addEventListener('click', clearAll);
+  $('applyFilter').addEventListener('click', renderAll);
+  $('resetFilter').addEventListener('click', ()=>{ $('filterType').value='all'; $('filterCategory').value=''; $('filterFrom').value=''; $('filterTo').value=''; renderAll(); });
+
+  // Allow editing from inline onclicks
+  window.editTx = editTx; window.deleteTx = deleteTx;
+
+  // Try register service worker
+  if('serviceWorker' in navigator){
+    navigator.serviceWorker.register('./sw.js').then(()=>console.log('sw registered')).catch(err=>console.log('sw reg failed', err));
+  }
+});
+
+// For safety: expose export from console
+window._cashbook_state = state;
+</script>
+</body>
+</html>
+
+
+/* ===== sw.js ===== */
+// Save this file as sw.js in the same folder as index.html
+self.addEventListener('install', event => {
+  event.waitUntil(caches.open('cashbook-v1').then(cache => {
+    return cache.addAll([
+  './',
+  './index.html',
+  './manifest.json',
+  './icon-192.png',
+  './icon-512.png'
+]);
+  }));
+  self.skipWaiting();
+});
+self.addEventListener('activate', event => { event.waitUntil(self.clients.claim()); });
+self.addEventListener('fetch', event => {
+  event.respondWith(
+    caches.match(event.request).then(resp => resp || fetch(event.request).catch(()=>caches.match('/index.html')))
+  );
+});
+
+
+/* ===== manifest.json ===== */
+{
+  "short_name": "CashBook",
+  "name": "Cash Book 002 -1",
+  "icons": [
+    {"src":"/icon-192.png","sizes":"192x192","type":"image/png"},
+    {"src":"/icon-512.png","sizes":"512x512","type":"image/png"}
+  ],
+  "start_url": "/index.html",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#0b5cff",
+  "orientation": "portrait"
+}
